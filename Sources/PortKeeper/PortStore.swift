@@ -13,7 +13,7 @@ enum ProcessFilter: String, CaseIterable, Identifiable {
 @MainActor
 final class PortStore: ObservableObject {
     @Published var processes: [PortProcess] = []
-    @Published var refreshing = false
+    private var refreshing = false
     @Published var lastRefresh: Date?
     @Published var error: String?
     @Published var notice: String?
@@ -25,7 +25,15 @@ final class PortStore: ObservableObject {
     }
     @Published var loginEnabled = SMAppService.mainApp.status == .enabled
     @Published var loginMessage: String?
-    var panelVisible = false
+    var panelVisible = false {
+        didSet {
+            guard panelVisible != oldValue else { return }
+            polling?.cancel()
+            polling = nil
+            // Opening refreshes now; closing waits a full background interval.
+            start(refreshImmediately: panelVisible)
+        }
+    }
     private var polling: Task<Void, Never>?
     private let defaults: UserDefaults
 
@@ -68,13 +76,17 @@ final class PortStore: ObservableObject {
         }
     }
 
-    func start() {
+    func start(refreshImmediately: Bool = true) {
         guard polling == nil else { return }
         polling = Task { [weak self] in
+            if refreshImmediately { await self?.refresh() }
             while !Task.isCancelled {
+                let seconds: UInt64 = self?.panelVisible == true ? 2 : 60
+                do {
+                    try await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+                } catch { return }
+                guard !Task.isCancelled else { return }
                 await self?.refresh()
-                let seconds: UInt64 = self?.panelVisible == true ? 2 : 10
-                try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
             }
         }
     }

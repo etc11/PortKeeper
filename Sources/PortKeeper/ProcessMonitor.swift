@@ -17,6 +17,11 @@ struct ProcessIdentity: Hashable, Sendable {
     let uid: UInt32
     let startSeconds: UInt64
     let startMicroseconds: UInt64
+
+    var startedAt: Date? {
+        guard startSeconds > 0, startMicroseconds < 1_000_000 else { return nil }
+        return Date(timeIntervalSince1970: Double(startSeconds) + Double(startMicroseconds) / 1_000_000)
+    }
 }
 
 struct PortProcess: Identifiable, Sendable {

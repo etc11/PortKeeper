@@ -45,7 +45,6 @@ struct PortPanel: View {
                 Button { Task { await store.refresh() } } label: {
                     Image(systemName: "arrow.clockwise")
                 }
-                .disabled(store.refreshing)
                 .help("Refresh ports")
                 .accessibilityLabel("Refresh ports")
             }
@@ -64,15 +63,16 @@ struct PortPanel: View {
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
             .padding(.horizontal, 16)
 
-            HStack {
-                Picker("Show", selection: $store.processFilter) {
-                    ForEach(ProcessFilter.allCases) { filter in
-                        Text(filter.rawValue).tag(filter)
-                    }
+            Picker("Process filter", selection: $store.processFilter) {
+                ForEach(ProcessFilter.allCases) { filter in
+                    Text(filter.rawValue).tag(filter)
                 }
-                .pickerStyle(.menu)
-                .help("My processes hides protected services. Favorites shows favorite ports. All processes includes all detected listeners. Search applies to every view.")
             }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .frame(maxWidth: .infinity)
+            .accessibilityLabel("Process filter")
+            .help("My processes hides protected services. Favorites shows favorite ports. All processes includes all detected listeners. Search applies to every view.")
             .font(.caption).padding(.horizontal, 16).padding(.vertical, 12)
 
             Divider()
@@ -126,8 +126,6 @@ struct PortPanel: View {
         .background(.background)
         .onAppear {
             store.panelVisible = true
-            store.start()
-            Task { await store.refresh() }
         }
         .onDisappear { store.panelVisible = false }
         .alert("Force kill this process?", isPresented: Binding(
@@ -187,78 +185,141 @@ struct ProcessCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(process.listener.ports.map(String.init).joined(separator: " · "))
-                        .font(.system(.title3, design: .monospaced, weight: .semibold))
-                        .textSelection(.enabled)
-                    Text(process.listener.command).font(.subheadline.weight(.medium))
-                }
-                Spacer()
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(process.listener.ports.map(String.init).joined(separator: " · "))
+                    .font(.system(.title3, design: .monospaced, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(process.listener.addresses.joined(separator: "\n"))
                 if !store.favorites.isDisjoint(with: process.listener.ports) {
                     Image(systemName: "star.fill").font(.caption).foregroundStyle(.orange)
                         .help("Contains a favorite port")
                 }
-                if let bytes = process.residentBytes {
-                    Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .memory))
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .help("Resident memory for this process, across all its ports")
-                } else {
-                    Text("Memory unavailable").font(.caption2).foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                actionsMenu
+            }
+
+            HStack(spacing: 6) {
+                Text(process.listener.command)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(process.executable ?? process.listener.command)
+                Text("·").foregroundStyle(.tertiary)
+                Text("PID \(String(process.id))").monospacedDigit().fixedSize()
+                Spacer(minLength: 0)
+                if process.listener.uid != getuid() {
+                    Text("UID \(process.listener.uid)").font(.caption2).fixedSize()
                 }
             }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
             HStack {
-                Text("PID \(String(process.id))")
-                Text("·")
-                Text(process.listener.uid == getuid() ? "Your process" : "UID \(process.listener.uid)")
+                Label {
+                    if let bytes = process.residentBytes {
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .memory))
+                            .monospacedDigit()
+                    } else {
+                        Text("Unavailable")
+                    }
+                } icon: {
+                    Image(systemName: "memorychip")
+                }
+                .help("Resident memory for this process, across all its ports")
+                .accessibilityLabel("Process memory")
                 Spacer()
+                uptime
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+            Divider().padding(.vertical, 2)
+
+            Group {
                 if let reason = process.protectionReason {
-                    Label("Protected", systemImage: "lock.shield")
+                    HStack(alignment: .top, spacing: 8) {
+                        Label("Protected", systemImage: "lock.shield")
+                            .font(.caption.weight(.medium))
+                            .fixedSize()
+                        Spacer(minLength: 0)
+                        Text(reason)
+                            .font(.caption2)
+                            .multilineTextAlignment(.trailing)
+                    }
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 3)
                         .help(reason)
                         .accessibilityLabel("Protected: \(reason)")
                 } else if pending {
-                    Button("Force Kill…", role: .destructive, action: requestForce)
+                    Button(role: .destructive, action: requestForce) {
+                        Text("Force Kill…").frame(maxWidth: .infinity)
+                    }
                         .help("The process has not exited yet")
                 } else {
-                    Button("Stop", role: .destructive) {
+                    Button(role: .destructive) {
                         Task { await store.stop(process, force: false) }
+                    } label: {
+                        Text("Stop").frame(maxWidth: .infinity)
                     }
                     .disabled(process.identity == nil || process.listener.uid != getuid() || process.id == getpid() || process.id <= 1)
                     .help("Request graceful termination of this process and all its listening ports")
                 }
-            }.font(.caption).foregroundStyle(.secondary)
-
-            HStack {
-                Text(process.listener.addresses.joined(separator: ", "))
-                    .font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
-                    .help(process.listener.addresses.joined(separator: "\n"))
-                Spacer()
-                Menu {
-                    ForEach(process.listener.ports, id: \.self) { port in
-                        Button("Open http://localhost:\(port)") {
-                            if let url = URL(string: "http://localhost:\(port)") { NSWorkspace.shared.open(url) }
-                        }
-                        Button("Copy port \(port)") { copy(String(port)) }
-                    }
-                    Divider()
-                    Button("Copy PID") { copy(String(process.id)) }
-                    if let path = process.executable {
-                        Button("Copy executable path") { copy(path) }
-                    }
-                } label: { Image(systemName: "ellipsis.circle") }
-                .menuStyle(.borderlessButton).fixedSize()
-                .help("Open as HTTP or copy process details")
-                .accessibilityLabel("Actions for PID \(process.id)")
             }
-            if let reason = process.protectionReason {
-                Text(reason).font(.caption2).foregroundStyle(.secondary)
-            }
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .tint(.red)
         }
         .padding(12)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.quaternary))
+    }
+
+    private var uptime: some View {
+        Label {
+            if let startedAt = process.identity?.startedAt, startedAt <= Date() {
+                TimelineView(.periodic(from: startedAt, by: 60)) { timeline in
+                    let minutes = max(0, Int(timeline.date.timeIntervalSince(startedAt) / 60))
+                    let minuteText = "\(minutes % 60) \(minutes % 60 == 1 ? "min" : "mins")"
+                    Text(minutes < 60 ? minuteText : "\(minutes / 60) hr \(minuteText)")
+                        .monospacedDigit()
+                }
+            } else {
+                Text("Unavailable")
+            }
+        } icon: {
+            Image(systemName: "clock")
+        }
+        .accessibilityElement(children: .combine)
+        .help("Process uptime. Time since this process started; it may have begun listening on these ports later. Updates without additional scans.")
+    }
+
+    private var actionsMenu: some View {
+        Menu {
+            ForEach(process.listener.ports, id: \.self) { port in
+                Button("Open http://localhost:\(port)") {
+                    if let url = URL(string: "http://localhost:\(port)") { NSWorkspace.shared.open(url) }
+                }
+                Button("Copy port \(port)") { copy(String(port)) }
+            }
+            Divider()
+            Button("Copy PID") { copy(String(process.id)) }
+            if let path = process.executable {
+                Button("Copy executable path") { copy(path) }
+            }
+            Button("Copy listening addresses") { copy(process.listener.addresses.joined(separator: "\n")) }
+            Section("Listening addresses") {
+                ForEach(process.listener.addresses, id: \.self) { address in
+                    Text(address)
+                }
+            }
+        } label: { Image(systemName: "ellipsis.circle") }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Listening addresses, open as HTTP, or copy process details")
+        .accessibilityLabel("Actions for PID \(process.id)")
     }
 
     private func copy(_ value: String) {
@@ -292,7 +353,7 @@ struct PortSettings: View {
             Section("Monitoring") {
                 Text("macOS system executables, Apple-signed apps and services, and processes that cannot be verified are protected. Stop and Force Kill are unavailable for these processes.")
                     .font(.caption).foregroundStyle(.secondary)
-                Text("TCP listeners refresh every 2 seconds while the panel is open and every 10 seconds in the background. Memory is resident memory per process. Some protected processes may be unavailable.")
+                Text("TCP listeners refresh immediately when you open the panel, every 2 seconds while it is open, and every 60 seconds in the background. Memory is resident memory per process. Some protected processes may be unavailable.")
                     .font(.caption).foregroundStyle(.secondary)
                 Text("Stop requests graceful termination. Force Kill becomes available if the process remains alive. Supervisors may restart stopped processes.")
                     .font(.caption).foregroundStyle(.secondary)
